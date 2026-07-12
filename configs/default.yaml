@@ -1,0 +1,29 @@
+# Default configuration — the settings used for the reported results.
+
+audio:
+  sampling_rate: 16000
+  win_sec: 4.0        # 4-second windows...
+  hop_sec: 2.0        # ...with 50% overlap, so short clips yield several points
+  min_sec: 1.0
+
+embedding:
+  model_id: facebook/wav2vec2-base
+  layer: 7            # middle layer: accent/phonetics, not word identity
+  dim: 768
+
+model:
+  # Bayesian covariance shrinkage (Model 1 — the final model)
+  pca_components: 300 # retains ~96.4% of variance; nu > D is impractical at 768
+  nu: 1200.0          # tuned; the closed-form value performed poorly
+  eps: 1.0e-6
+
+  # Gaussian Process (Model 2)
+  gp_kernel: rbf      # kernel choice barely mattered
+  gp_use_pca: false   # PCA HURTS the GP — it wants the raw 768-d embeddings
+  gp_l2_normalize: true  # the one transform that helped (macro-F1 0.48 -> 0.56)
+
+split:
+  n_query: 8
+  k_support: 20
+  seed: 0
+  n_seeds: 5          # never trust a single seed — see the ensemble

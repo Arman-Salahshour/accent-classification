@@ -1,0 +1,429 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\columnsep}{0.7cm}
+
+\title{\vspace{-1.5em}\textbf{Few-Shot Accent Classification using Bayesian\\
+Inference and Self-Supervised Speech Embeddings}}
+
+\author{Salahshour, Bonnani, Qian, Rabbani\\
+\small Statistical Machine Learning, Group G021}
+
+\date{\small June 26, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+We address the problem of recognising the accent of a new speaker (Persian,
+Italian, or Chinese) from only a small number of training speakers. The main
+difficulty is statistical: each accent provides $N \ll D$ samples in a $D = 768$
+embedding space, so ordinary covariance estimates are singular. This report
+describes the full process of the project: an initial pipeline that produced
+misleading results because of information leakage and an ineffective data
+augmentation, the corrected evaluation protocol that we then adopted, and two
+classifiers, a Bayesian covariance-shrinkage model and a Gaussian Process. The
+shrinkage model gives our most reliable result on held-out, self-recorded voices,
+with a speaker-level accuracy of 0.667 compared with 0.583 for the Gaussian
+Process. We also examine an ensemble that reached 0.75 on a single seed but,
+after a five-seed test, did not consistently improve on the standalone model and
+was therefore removed.
+\end{abstract}
+
+\section{The question, and why it is hard}
+
+Our group includes members of three nationalities, and in our meetings
+differences in accent often made communication difficult. This motivated the
+topic: before a speech-to-text system can transcribe a voice, it must first
+recognise the speaker's accent and adapt to it. Such systems exist and perform
+well, but they are trained on very large datasets. We therefore considered the
+opposite situation and asked whether the accent of a new speaker can be
+identified from only a small amount of audio. This allowed us to apply the
+Bayesian methods from the course in a setting with very little data. Because the
+project brief required us to collect the data ourselves, the limited amount of
+data is the central constraint of the work, and the report is mainly concerned
+with handling it carefully.
+
+\paragraph{Roadmap.}
+Phase 0 was a failure because, with only one speaker per accent in our test set
+and a training set based mainly on standard English speakers, our model produced
+poor results. After correcting the evaluation protocol, we developed two
+classifiers, a Bayesian covariance-shrinkage model (Model 1) and a Gaussian
+Process (Model 2). A direct comparison shows that the shrinkage model is the
+stronger of the two, and a final ensemble test confirmed that the Gaussian
+Process adds no reliable improvement, so we kept the shrinkage model alone.
+
+\section{The statistical challenge}
+
+A self-supervised model maps every ${\sim}20$\,ms of audio to a point in
+$\mathbb{R}^D$, so a clip becomes a sequence of points in the matrix space
+$\mathbb{R}^{T \times D}$. After the time dimension is collapsed
+(Sec.~\ref{sec:data}), each clip is represented by a single point in
+$\mathbb{R}^{768}$. With fewer than about 200 windows per accent, two problems
+occur together: a small sample size and a high dimension ($N \ll D$). The
+empirical class covariance
+\begin{equation}
+S = \frac{1}{N} \sum_{i=1}^{N} (x_i - \mu)(x_i - \mu)^{\top}
+\end{equation}
+has rank at most $N - 1$. It is therefore singular and cannot be inverted, which
+prevents the use of any Gaussian or Mahalanobis classifier. We verified this
+directly (Table~\ref{tab:ranks}): every accent covariance has rank at most $N-1$
+and is therefore singular, whereas the standard-English covariance, estimated
+from far more speakers, is close to full rank. Solving this singularity is the
+backbone of our project.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Class & $N$ & covariance rank \\
+\midrule
+Chinese  & 324 & 323 / 768 \\
+Italian  & 259 & 258 / 768 \\
+Persian  & 224 & 223 / 768 \\
+Standard (prior) & ${\sim}6649$ & 766 / 768 \\
+\bottomrule
+\end{tabular}
+\caption{Each accent covariance is singular (rank at most $N-1 < 768$); only the
+large standard set is invertible and can serve as a prior. Here $N$ is the number
+of feature windows used to estimate each covariance.}
+\label{tab:ranks}
+\end{table}
+
+\section{Data collection and preprocessing}
+\label{sec:data}
+
+\paragraph{Three sources.}
+(i) A self-recorded set: we recorded our own voices (about 30 minutes per
+speaker), and later added four new speakers per accent that were kept as a
+separate test set. (ii) The Speech Accent Archive, which contains many distinct
+speakers per accent (Chinese 65, Italian 33, Persian 23) and was used to draw the
+few-shot support and query speakers. (iii) The native-English part of the archive
+(579 speakers, about 6.6k windows), used only to build a stable covariance prior.
+Because the speakers read different texts, we cannot compare the words spoken;
+instead we compare the overall acoustic characteristics of each voice, which makes
+the problem a statistical one.
+
+\paragraph{Embeddings.}
+The raw audio is resampled to 16\,kHz and passed through a frozen wav2vec2-base
+encoder, from which we read hidden layer 7; the middle layers represent accent and
+phonetic information rather than low-level acoustics or word identity. Each clip
+is divided into overlapping 4\,s windows (2\,s hop), so that a short recording
+yields several training points rather than one. Each window is a sequence of frame
+vectors ($T \times 768$), which we reduce by mean pooling over time,
+\begin{equation}
+v_j = \frac{1}{T} \sum_{t=1}^{T} X_{t,j}, \qquad v \in \mathbb{R}^{768},
+\end{equation}
+removing the rapidly changing word content and keeping the stable accent
+characteristics. This is a deliberate trade-off: pooling removes rhythm, but it
+converts a variable-length sequence into a single, well-behaved point that can be
+modelled.
+
+\paragraph{Gender removal.}
+This step was not in the original proposal and was added after the exploratory
+analysis. Pitch proved to be a stronger signal than accent and was distorting the
+geometry. We estimate a single gender axis on the standard set,
+\begin{equation}
+v = \frac{\mu_{\text{male}} - \mu_{\text{female}}}
+         {\lVert \mu_{\text{male}} - \mu_{\text{female}} \rVert_2},
+\end{equation}
+and remove its component from every embedding, $x' = x - (x^{\top} v)\, v$.
+Estimating the axis on the standard set, where gender is not linked to accent, and
+applying the same direction to all data prevents leakage. Before removal, male and
+female voices form two separate groups; after the gender axis is removed, they
+overlap, so the remaining structure can represent accent rather than pitch.
+
+\section{Exploratory analysis}
+
+Before modelling, we examined three aspects of the data. First, a UMAP projection
+to two dimensions showed that the accents do not separate clearly and that the
+points are divided mainly by gender, even within a single accent; this motivated
+the gender-removal step described above. Second, a linear probe (logistic
+regression on the raw embeddings) measured how much information each factor
+carries: accent 0.865, gender 0.34, and speaker 0.0. This was a reassuring result,
+because accent is highly recoverable, gender is suppressed, and individual speaker
+identity is essentially not recoverable, so the model learns accent rather than
+individual speakers. Third, a cosine-similarity heatmap of the class-mean
+embeddings indicated in advance which accents are close in the embedding space
+(Italian and Persian) and therefore likely to be confused.
+
+\section{Phase 0: the failure that reset the project}
+
+Our first pipeline appeared to work, which was misleading. It treated the task as
+a four-class problem but used only a single training speaker for each accent, so
+the model learned individual voices rather than shared accent features; the
+macro-F1 score was close to chance at 0.247. In addition, the early high scores
+were caused by information leakage: splitting the data at the window level allowed
+audio from the same speaker to appear in both the training and test sets. A
+speaker-independent split revealed the true difficulty of the task. We then
+attempted to increase the amount of data by augmentation, scaling the magnitude of
+the embeddings to create new samples; this reduced accuracy to 0.333 and showed
+that simple scaling distorts the feature space rather than producing valid new
+data.
+
+This outcome shaped the rest of the project: with few-shot audio data, the main
+risk is not underfitting but obtaining misleadingly good results. We rebuilt the
+evaluation protocol as follows: strict speaker-independent splits (the support and
+query sets never share a speaker); a new self-recorded test set of unseen speakers;
+training data taken from the many-speaker archive; removal of the gender axis; and
+PCA reducing the dimension from 768 to 300. All later results use this protocol,
+and each speaker's window posteriors are averaged into a single decision, so that
+the two models are evaluated in the same way.
+
+\section{Model 1: Bayesian covariance shrinkage}
+
+\paragraph{Modelling each accent.}
+The first model addresses the singular covariance directly. Each accent $c$ is
+modelled as a multivariate Gaussian $\mathcal{N}(\mu_c, \Sigma_c)$, with
+class-conditional density
+\begin{equation}
+P(x \mid c) = \frac{1}{\sqrt{(2\pi)^D |\Sigma_c|}}
+\exp\!\left(-\tfrac{1}{2}(x - \mu_c)^{\top} \Sigma_c^{-1} (x - \mu_c)\right).
+\end{equation}
+Combining these densities with class priors $P(c)$ through Bayes' theorem, and
+converting the log-scores $z_c = \ln P(x \mid c) + \ln P(c)$ into normalised
+probabilities, gives a softmax,
+\begin{equation}
+P(c \mid x) = \frac{e^{z_c}}{\sum_k e^{z_k}}.
+\end{equation}
+Both expressions require the inverse $\Sigma_c^{-1}$, which appears in the
+Mahalanobis distance $D_M(x) = \sqrt{(x - \mu_c)^{\top} \Sigma_c^{-1}(x - \mu_c)}$.
+This inverse is exactly what the condition $N \ll D$ removes, because $\Sigma_c$
+is singular (Table~\ref{tab:ranks}) and the model cannot be evaluated.
+
+\paragraph{Shrinkage of the covariance.}
+The mean is stable even with few samples and represents the location of the accent;
+only the covariance, which represents the shape, is unreliable. We therefore
+correct the covariance by shrinking the noisy estimate $S_c$ towards a prior
+$\Sigma_0$ estimated from about 600 native-English speakers. The prior is
+reasonable because native and non-native speakers are all speaking English and
+share the same general acoustic structure, even if their exact means differ. The
+Inverse-Wishart distribution is chosen as the prior because it is the conjugate
+prior for a Gaussian covariance; it is defined by a scale matrix $\Psi$ and degrees
+of freedom $\nu$, and its MAP estimate has the closed form
+\begin{equation}
+\hat{\Sigma}_c^{\mathrm{MAP}} = \frac{\Psi + N_c S_c}{\nu + N_c + D + 1}.
+\end{equation}
+This can be written as a weighted average of the prior and the data,
+\begin{equation}
+\hat{\Sigma}_c^{\mathrm{MAP}} = (1 - \gamma)\, \Sigma_0 + \gamma\, S_c,
+\qquad \gamma = \frac{N_c}{\nu + N_c}.
+\end{equation}
+When $N_c$ is small, $\gamma$ is close to 0 and the estimate relies on the prior;
+as $N_c$ increases, the data has more influence. Adding the full-rank prior makes
+the singular sample covariance positive-definite and invertible, which is the
+required correction. We add a small $\varepsilon I$ for numerical stability and
+factorise $\Sigma_c$ with the Cholesky decomposition, which provides both a stable
+solution of the Mahalanobis distance and the log-determinant.
+
+\paragraph{Decision rule.}
+Taking $-2\ln$ of the softmax numerator $z_c$ and removing the shared constant
+gives a per-class score,
+\begin{equation}
+\mathrm{score}_c = \underbrace{D_M^2(x, \mu_c)}_{\text{distance}}
++ \underbrace{\ln |\Sigma_c|}_{\text{volume}}
+- \underbrace{2 \ln P(c)}_{\text{prior}},
+\end{equation}
+where $D_M^2 = (x - \mu_c)^{\top} \Sigma_c^{-1} (x - \mu_c)$ is the squared
+Mahalanobis distance. This is Quadratic Discriminant Analysis based on the MAP
+covariances: a sample is assigned to the accent with the smallest score, which
+takes into account the shape of the distribution, its volume, and the class prior.
+
+\paragraph{PCA and tuning.}
+The Inverse-Wishart prior requires $\nu$ to exceed the dimension, which is
+difficult at $D = 768$, and the full-dimensional covariances were poorly
+conditioned. We therefore reduced the data to 300 principal components (with PCA
+fitted on the standard set, so that the prior and the classes share the same
+basis), retaining 96.4\% of the variance and giving well-conditioned covariances. A
+closed-form value of $\nu$ gave poor results, so we tuned the parameters one at a
+time: first the number of PCA components (about 300), then the prior strength $\nu$
+(about 1200), then the number of shots $K$. For a fair evaluation, different
+speakers were used for training and validation during tuning, and the self-recorded
+data was reserved for the final test.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+$K$ (shots) & 3 & 5 & 10 & 15 & 20 \\
+\midrule
+with prior    & 0.500 & 0.617 & 0.658 & 0.758 & \textbf{0.783} \\
+without prior & 0.350 & 0.492 & 0.533 & 0.583 & 0.567 \\
+\bottomrule
+\end{tabular}
+\caption{Speaker-level accuracy against the number of support speakers $K$. The
+prior helps more as $K$ increases; without it, accuracy does not improve.}
+\label{tab:fewshot}
+\end{table}
+
+\paragraph{Results and the effect of the prior.}
+The main experiment compares the few-shot accuracy with and without the prior
+(Table~\ref{tab:fewshot}). The prior gives a clear advantage that increases as more
+support speakers are added; without it, the estimates remain unstable and do not
+improve. On query speakers from the archive, the model reaches 0.783, which
+confirms that the shrinkage approach addresses the $N \ll D$ problem. On the more
+difficult self-recorded test set, the model achieves $0.667 \pm 0.059$ (macro-F1
+0.667, over 5 draws). The decrease from 0.783 to 0.667 reflects the difference
+between the archive recordings and our own recordings, which is a limitation rather
+than a failure of the method.
+
+\section{Model 2: Gaussian Process classifier}
+
+\paragraph{Idea.}
+The second model takes the opposite approach. Instead of estimating the covariance,
+it avoids estimating one altogether and moves the difficulty from the dimension $D$
+to the sample size $N$. The RBF kernel $k(x, y) = \exp(-\gamma \lVert x - y
+\rVert^2)$ converts pairwise distances into similarities and produces an $N \times
+N$ Gram matrix that is positive-definite by construction. A Gaussian Process uses
+this matrix as the prior covariance over the latent label function, $f \sim
+\mathcal{GP}(0, K)$, and predicts the label of a new voice as a similarity-weighted
+combination of the training labels, weighted by $K^{-1}$, with the length-scale
+fitted by maximising the marginal log-likelihood. An advantage of this model is
+that it provides a measure of uncertainty: a voice far from all training points can
+be identified as uncertain rather than assigned to a class.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lc}
+\toprule
+GP configuration (RBF) & macro-F1 \\
+\midrule
+raw, no L2   & 0.48 \\
+raw + L2     & \textbf{0.56} \\
+PCA + L2     & 0.48 \\
+PCA, no L2   & 0.48 \\
+\bottomrule
+\end{tabular}
+\caption{GP configuration sweep. L2 normalisation gives a small improvement; PCA
+does not. The choice of kernel has little effect.}
+\label{tab:gpsweep}
+\end{table}
+
+\paragraph{What the configuration sweep revealed.}
+The configuration sweep showed that most changes to the Gaussian Process (GP) model
+did not improve performance (Table~\ref{tab:gpsweep}). PCA, which was important for
+the shrinkage model (Model 1), reduced the GP's accuracy to 0.400. This indicates
+that the model performed better with the original 768-dimensional embeddings. L2
+normalisation was the only adjustment that clearly improved results, increasing the
+macro-F1 score from 0.48 to 0.56. The choice of kernel had little effect on
+performance: the Linear and Mat\'ern+White kernels performed similarly to the RBF
+kernel. The GP achieved its most stable performance, with an accuracy of $0.583 \pm
+0.059$ and a macro-F1 score of 0.582, only when using the raw embeddings. The GP
+performed worst on the Persian class, with a recall of 0.50, often assigning Persian
+speakers to the Italian class, as the cosine-similarity analysis had suggested. This
+is consistent with the known limitation of the RBF kernel in sparse,
+high-dimensional spaces: when the pairwise distances become almost equal, the kernel
+can no longer separate points effectively.
+
+\section{Comparison: why Bayesian shrinkage wins}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Model & accuracy & macro-F1 \\
+\midrule
+Bayesian shrinkage (Model 1) & $\mathbf{0.667 \pm 0.059}$ & \textbf{0.667} \\
+Gaussian Process (Model 2)   & $0.583 \pm 0.059$ & 0.582 \\
+\bottomrule
+\end{tabular}
+\caption{Comparison on self-recorded query speakers (5 draws), using identical
+features and averaging.}
+\label{tab:compare}
+\end{table}
+
+Using the same seeds, features, and speaker-level averaging, the two models differ
+clearly (Table~\ref{tab:compare}). The Bayesian shrinkage model is preferable for
+several reasons:
+
+\begin{itemize}
+\itemsep0.2em
+\item \textbf{Accuracy.} 0.667 against 0.583 on the self-recorded test set, with a
+similar difference in macro-F1 (0.667 against 0.582).
+\item \textbf{Stability.} The shrinkage model varies by only $\pm 0.059$ across
+seeds, whereas the GP falls to 0.500 on one seed.
+\item \textbf{Compatibility with the pipeline.} PCA is essential for the shrinkage
+model but reduces the performance of the GP, so the two models cannot use the same
+well-conditioned representation.
+\item \textbf{Difficult class.} On Persian the GP recall falls to 0.50, with many
+Persian speakers assigned to Italian, whereas the generative model makes this error
+less often.
+\item \textbf{Uncertainty.} The Gaussian posteriors are normalised probabilities
+(through the softmax over the class scores), which give an interpretable confidence
+for each accent.
+\end{itemize}
+
+The underlying reason is that the RBF kernel of the GP depends on informative
+pairwise distances, which become uninformative in our sparse and noisy
+768-dimensional space. The shrinkage model instead adds the missing structure
+through the prior, and this is most useful when the sample size is smallest, as in
+the few-shot setting.
+
+\paragraph{Ensemble.}
+We also examined whether the GP could improve the result when combined with the
+shrinkage model. We used a late-fusion ensemble that averages the two posteriors,
+\begin{equation}
+p_{\mathrm{ens}} = \alpha\, p_{\mathrm{Bayes}} + (1 - \alpha)\, p_{\mathrm{GP}},
+\end{equation}
+with the Bayesian model on PCA features and the GP on the raw 768-dimensional
+embeddings. A leave-one-speaker-out cross-validation on the 55 support speakers gave
+an optimum at $\alpha = 0.6$, with accuracy 0.618, which is higher than both pure
+Bayes (0.600) and pure GP (0.436); the GP therefore contributes some information
+when combined. On the query set, the ensemble reached 0.75.
+
+Because this value came from a single seed, we tested it further. We repeated the
+procedure over five seeds and computed the per-seed difference in order to measure
+the contribution of the GP. On average the ensemble reached 0.683, compared with
+0.633 for the pure Bayesian model, a mean improvement of only $+0.050$; moreover,
+the improvement was inconsistent, with no gain on one seed and a decrease on another
+(from 0.750 to 0.667). We had decided in advance to adopt the ensemble only if it
+gave a consistent improvement of at least one speaker (0.083) without reducing
+performance on any seed. The ensemble did not meet this condition, so we removed the
+GP and kept the Bayesian shrinkage model as the final model.
+
+\section{What we learnt, and what is next}
+
+\paragraph{Successful elements.}
+(i) The frozen wav2vec2 layer-7 embeddings make accent highly recoverable (0.865)
+while concealing speaker identity. (ii) Removing the gender direction was essential;
+without it the geometry was dominated by pitch. (iii) The Inverse-Wishart shrinkage
+corrected the singular covariance, and the prior improved both accuracy and
+stability, especially when the sample size was small.
+
+\paragraph{Limitations and unsuccessful elements.}
+(i) The leakage in Phase 0 and the failed augmentation showed that, for few-shot
+audio, a correct evaluation protocol is more important than the choice of model.
+(ii) Mean pooling removes rhythm, which limits how well accents can be separated.
+(iii) The full 768-dimensional Inverse-Wishart estimate was not practical, so PCA
+was necessary, and $\nu$ had no usable closed-form value. (iv) The GP, although it
+provides uncertainty estimates, was outperformed by the simpler generative model and
+was not compatible with the PCA step used by the shrinkage model; the per-seed
+ensemble test confirmed that it added no consistent benefit, so it was removed.
+
+\paragraph{Remaining difficulty.}
+The Persian class remains the most difficult, with only 23 archive speakers and a
+high cosine similarity to Italian. Suitable next steps are to increase the number of
+Persian speakers, to use acoustically meaningful augmentation (for example,
+room-impulse-response perturbations rather than magnitude scaling), and to separate
+the effect of the recording device in order to reduce the domain gap.
+
+\paragraph{Conclusion.}
+Starting from a difficult $N \ll D$ problem, and after an initial failure that
+required a more careful evaluation, we obtained a few-shot accent classifier that
+generalises to new, self-recorded speakers with about 67\% accuracy over three
+accents (chance level 33\%). The Bayesian covariance-shrinkage model is the
+best-performing method and provides a clear and mathematically grounded decision
+rule.
+
+\end{document}
